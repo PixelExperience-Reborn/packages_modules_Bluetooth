@@ -2038,8 +2038,7 @@ void btm_sec_abort_access_req(const RawAddress& bd_addr) {
     return;
   }
 
-  if ((p_device->sec_rec.classic_link != tSECURITY_STATE::AUTHORIZING) &&
-      (p_device->sec_rec.classic_link != tSECURITY_STATE::AUTHENTICATING)) {
+  if (p_device->sec_rec.classic_link == tSECURITY_STATE::IDLE) {
     return;
   }
 
@@ -4853,9 +4852,9 @@ static void btm_sec_auth_timer_timeout(RawAddress bd_addr) {
     log::info("invalid device or not found");
   } else if (btm_dev_authenticated(p_device)) {
     log::info("device is already authenticated");
-    if (p_device->sec_rec.p_callback) {
-      (*p_device->sec_rec.p_callback)(p_device->bd_addr, BT_TRANSPORT_BR_EDR,
-                                      p_device->sec_rec.p_ref_data, tBTM_STATUS::BTM_SUCCESS);
+    tBTM_STATUS btm_status = btm_sec_execute_procedure(p_device);
+    if (btm_status != tBTM_STATUS::BTM_CMD_STARTED) {
+      btm_sec_dev_rec_cback_event(p_device, btm_status, false);
     }
   } else if (p_device->sec_rec.classic_link == tSECURITY_STATE::AUTHENTICATING) {
     log::info("device is in the process of authenticating");
