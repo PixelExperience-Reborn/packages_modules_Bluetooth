@@ -85,6 +85,7 @@ class ScanControllerTest(flags: FlagsWrapper) {
 
     @Mock private lateinit var adapterService: AdapterService
     @Mock private lateinit var batteryStatsManager: BatteryStatsManager
+    @Mock private lateinit var locationManager: LocationManager
     @Mock private lateinit var scanManager: ScanManager
     @Mock private lateinit var scanNativeInterface: ScanNativeInterface
     @Mock private lateinit var periodicScanManager: PeriodicScanManager
@@ -103,7 +104,7 @@ class ScanControllerTest(flags: FlagsWrapper) {
         adapterService.mockResources()
         adapterService.mockPackageManager(context.packageManager)
         adapterService.mockGetRemoteDevice(device)
-        adapterService.mockGetSystemService<LocationManager>()
+        adapterService.mockGetSystemService<LocationManager>(locationManager)
         adapterService.mockGetSystemService<AppOpsManager>()
         doReturn(adapterService)
             .whenever(adapterService)
@@ -488,6 +489,75 @@ class ScanControllerTest(flags: FlagsWrapper) {
     }
 
     @Test
+    fun onTrackAdvFoundLost_noPermission_resultDropped() {
+        val callback = mock<IScannerCallback>()
+        val client =
+            createScanClient(
+                app = addScannerApp(callback = callback),
+                settings = createSettings(callbackType = CALLBACK_TYPE_FIRST_MATCH, legacy = false),
+            )
+        doReturn(setOf(client)).whenever(scanManager).regularScanQueue
+        doReturn(device).whenever(adapterService).getRemoteDevice(TEST_ADDRESS, ADDRESS_TYPE_RANDOM)
+
+        scanController.onTrackAdvFoundLost(createTrackAdvInfo())
+
+        verify(callback, never()).onFoundOrLost(any(), any())
+    }
+
+    @Test
+    fun onTrackAdvFoundLost_noPermission_associatedDevice_resultDelivered() {
+        val callback = mock<IScannerCallback>()
+        val client =
+            createScanClient(
+                app = addScannerApp(callback = callback),
+                settings = createSettings(callbackType = CALLBACK_TYPE_FIRST_MATCH, legacy = false),
+                associatedDevices = listOf(TEST_ADDRESS),
+            )
+        doReturn(setOf(client)).whenever(scanManager).regularScanQueue
+        doReturn(device).whenever(adapterService).getRemoteDevice(TEST_ADDRESS, ADDRESS_TYPE_RANDOM)
+
+        scanController.onTrackAdvFoundLost(createTrackAdvInfo())
+
+        verify(callback).onFoundOrLost(eq(true), any())
+    }
+
+    @Test
+    fun onTrackAdvFoundLost_withLocationPermission_resultDelivered() {
+        doReturn(true).whenever(locationManager).isLocationEnabledForUser(any())
+        val callback = mock<IScannerCallback>()
+        val client =
+            createScanClient(
+                app = addScannerApp(callback = callback),
+                settings = createSettings(callbackType = CALLBACK_TYPE_FIRST_MATCH, legacy = false),
+                hasLocationPermission = true,
+            )
+        doReturn(setOf(client)).whenever(scanManager).regularScanQueue
+        doReturn(device).whenever(adapterService).getRemoteDevice(TEST_ADDRESS, ADDRESS_TYPE_RANDOM)
+
+        scanController.onTrackAdvFoundLost(createTrackAdvInfo())
+
+        verify(callback).onFoundOrLost(eq(true), any())
+    }
+
+    @Test
+    fun onTrackAdvFoundLost_locationPermissionDenied_resultSkipped() {
+        doReturn(true).whenever(locationManager).isLocationEnabledForUser(any())
+        val callback = mock<IScannerCallback>()
+        val client =
+            createScanClient(
+                app = addScannerApp(callback = callback),
+                settings = createSettings(callbackType = CALLBACK_TYPE_FIRST_MATCH, legacy = false),
+                hasLocationPermission = false,
+            )
+        doReturn(setOf(client)).whenever(scanManager).regularScanQueue
+        doReturn(device).whenever(adapterService).getRemoteDevice(TEST_ADDRESS, ADDRESS_TYPE_RANDOM)
+
+        scanController.onTrackAdvFoundLost(createTrackAdvInfo())
+
+        verify(callback, never()).onFoundOrLost(any(), any())
+    }
+
+    @Test
     fun registerAndStartScan() {
         scanController.registerAndStartScan(
             mock<IScannerCallback>(),
@@ -662,6 +732,7 @@ class ScanControllerTest(flags: FlagsWrapper) {
         app: ScannerApp = addScannerApp(),
         settings: ScanSettings = ScanSettings.Builder().build(),
         hasNetworkSettingsPermission: Boolean = false,
+        hasLocationPermission: Boolean = false,
         hasScanWithoutLocationPermission: Boolean = false,
         associatedDevices: List<String> = emptyList(),
     ) =
@@ -671,11 +742,28 @@ class ScanControllerTest(flags: FlagsWrapper) {
             mock<UserHandle>(),
             eligibleForSanitizedExposureNotification = false,
             hasDisavowedLocation = false,
-            hasLocationPermission = false,
+            hasLocationPermission = hasLocationPermission,
             hasNetworkSettingsPermission = hasNetworkSettingsPermission,
             hasNetworkSetupWizardPermission = false,
             hasScanWithoutLocationPermission = hasScanWithoutLocationPermission,
             associatedDevices = associatedDevices,
+        )
+
+    private fun createTrackAdvInfo() =
+        AdvtFilterOnFoundOnLostInfo(
+            scannerId = TEST_SCANNER_ID,
+            advPacketLen = 1,
+            advPacket = ByteString.copyFrom(byteArrayOf(0x02)),
+            scanResponseLen = 3,
+            scanResponse = ByteString.copyFrom(byteArrayOf(0x04)),
+            filtIndex = 5,
+            advState = ScanController.ADVT_STATE_ONFOUND,
+            advInfoPresent = 7,
+            address = TEST_ADDRESS,
+            addressType = ADDRESS_TYPE_RANDOM,
+            txPower = 9,
+            rssiValue = 10,
+            timeStamp = 11,
         )
 
     companion object {

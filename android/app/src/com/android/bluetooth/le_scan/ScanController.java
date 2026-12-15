@@ -744,40 +744,81 @@ public class ScanController {
 
         var device = mAdapterService.getRemoteDevice(address, trackingInfo.getAddressType());
         int advertiserState = trackingInfo.getAdvState();
+        ScanRecord scanRecord = ScanRecord.parseFromBytes(trackingInfo.getResult());
         ScanResult result =
                 new ScanResult(
                         device,
-                        ScanRecord.parseFromBytes(trackingInfo.getResult()),
+                        scanRecord,
                         trackingInfo.getRssiValue(),
                         SystemClock.elapsedRealtimeNanos());
 
         for (ScanClient client : mScanManager.getRegularScanQueue()) {
-            if (client.getScannerId() == scannerId) {
-                ScanSettings settings = client.getSettings();
-                if ((advertiserState == ADVT_STATE_ONFOUND)
-                        && ((settings.getCallbackType() & CALLBACK_TYPE_FIRST_MATCH) != 0)) {
-                    if (app.getCallback() != null) {
-                        callbackToApp(() -> app.getCallback().onFoundOrLost(true, result));
-                    } else {
-                        sendResultByPendingIntent(
-                                app.getPendingIntent(), result, CALLBACK_TYPE_FIRST_MATCH, client);
+            if (client.getScannerId() != scannerId) {
+                continue;
+            }
+
+            // Same location gating and result sanitization as onScanResultInternal().
+            if (client.getHasDisavowedLocation() && mLocationDenylistPredicate.test(result)) {
+                Log.i(TAG, "onTrackAdvFoundLost(): Location deny list for " + client + "; Skip");
+                continue;
+            }
+
+            var hasPermission = ScanUtil.hasScanResultPermission(mAdapterService, client);
+            if (!hasPermission) {
+                for (String associatedDevice : client.getAssociatedDevices()) {
+                    if (associatedDevice.equalsIgnoreCase(address)) {
+                        hasPermission = true;
+                        break;
                     }
-                } else if ((advertiserState == ADVT_STATE_ONLOST)
-                        && ((settings.getCallbackType() & CALLBACK_TYPE_MATCH_LOST) != 0)) {
-                    if (app.getCallback() != null) {
-                        callbackToApp(() -> app.getCallback().onFoundOrLost(false, result));
-                    } else {
-                        sendResultByPendingIntent(
-                                app.getPendingIntent(), result, CALLBACK_TYPE_MATCH_LOST, client);
-                    }
-                } else {
-                    Log.d(
-                            TAG,
-                            "Not reporting onlost/onfound -"
-                                    + (" advertiserState=" + advertiserState)
-                                    + (", scannerId=" + client.getScannerId())
-                                    + (", callbackType=" + settings.getCallbackType()));
                 }
+            }
+
+            ScanResult clientResult = result;
+            if (!hasPermission && client.isEligibleForSanitizedExposureNotification()) {
+                ScanResult sanitized =
+                        ScanUtil.getSanitizedExposureNotification(scanRecord, result.getRssi());
+                if (sanitized != null) {
+                    hasPermission = true;
+                    clientResult = sanitized;
+                }
+            }
+
+            if (!hasPermission) {
+                Log.v(TAG, "onTrackAdvFoundLost(): No permission for " + client + "; Skip");
+                continue;
+            }
+
+            final ScanResult deliveredResult = clientResult;
+            ScanSettings settings = client.getSettings();
+            if ((advertiserState == ADVT_STATE_ONFOUND)
+                    && ((settings.getCallbackType() & CALLBACK_TYPE_FIRST_MATCH) != 0)) {
+                if (app.getCallback() != null) {
+                    callbackToApp(() -> app.getCallback().onFoundOrLost(true, deliveredResult));
+                } else {
+                    sendResultByPendingIntent(
+                            app.getPendingIntent(),
+                            deliveredResult,
+                            CALLBACK_TYPE_FIRST_MATCH,
+                            client);
+                }
+            } else if ((advertiserState == ADVT_STATE_ONLOST)
+                    && ((settings.getCallbackType() & CALLBACK_TYPE_MATCH_LOST) != 0)) {
+                if (app.getCallback() != null) {
+                    callbackToApp(() -> app.getCallback().onFoundOrLost(false, deliveredResult));
+                } else {
+                    sendResultByPendingIntent(
+                            app.getPendingIntent(),
+                            deliveredResult,
+                            CALLBACK_TYPE_MATCH_LOST,
+                            client);
+                }
+            } else {
+                Log.d(
+                        TAG,
+                        "Not reporting onlost/onfound -"
+                                + (" advertiserState=" + advertiserState)
+                                + (", scannerId=" + client.getScannerId())
+                                + (", callbackType=" + settings.getCallbackType()));
             }
         }
     }
